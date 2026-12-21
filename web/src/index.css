@@ -1,0 +1,15 @@
+* { box-sizing: border-box; }
+html, body, #root {
+  margin: 0;
+  width: 100%;
+  min-width: 320px;
+  min-height: 100%;
+}
+body {
+  display: block;
+  background: #070b12;
+  color: #f4f7fb;
+  font-family: Inter, Arial, sans-serif;
+}
+button, input { font: inherit; }
+button { cursor: pointer; }
