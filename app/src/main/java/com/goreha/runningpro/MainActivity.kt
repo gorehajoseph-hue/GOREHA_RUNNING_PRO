@@ -15,6 +15,10 @@ import android.graphics.Typeface
 import android.view.Gravity
 import android.view.View
 import android.widget.*
+import android.speech.tts.TextToSpeech
+import android.media.MediaPlayer
+import android.net.Uri
+import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -28,6 +32,13 @@ class MainActivity : Activity() {
     private lateinit var speedText: TextView
     private lateinit var paceText: TextView
     private lateinit var statusText: TextView
+
+    private var voiceCoach: TextToSpeech? = null
+    private var voiceEnabled = true
+    private var coachLanguage = "sw"
+    private var mediaPlayer: MediaPlayer? = null
+    private var selectedSong = "No song selected"
+    private lateinit var musicStatus: TextView
 
     private val prefs by lazy {
         getSharedPreferences(RunTrackingService.PREFS, MODE_PRIVATE)
@@ -47,6 +58,7 @@ class MainActivity : Activity() {
         window.statusBarColor = bg
         window.navigationBarColor = bg
         showHome()
+        initializeVoiceCoach()
         updateMetrics()
     }
 
@@ -99,6 +111,8 @@ class MainActivity : Activity() {
         stats.addView(statCard("SPEED", speedText))
         stats.addView(statCard("PACE", paceText))
         root.addView(stats)
+
+        addCoachAndMusic(root)
 
         root.addView(space(25))
         root.addView(actionButton("START RUN", cyan).apply {
@@ -231,6 +245,208 @@ class MainActivity : Activity() {
         }
 
         if (isRunning) statusText.text = "GPS TRACKING ACTIVE"
+
+        announceDistance(meters, isRunning)
+    }
+
+
+    private fun initializeVoiceCoach() {
+        voiceCoach = TextToSpeech(this) { result ->
+            if (result == TextToSpeech.SUCCESS) {
+                setCoachLanguage()
+            }
+        }
+    }
+
+    private fun setCoachLanguage() {
+        val locale = if (coachLanguage == "sw") {
+            Locale("sw", "TZ")
+        } else {
+            Locale.US
+        }
+
+        voiceCoach?.language = locale
+    }
+
+    private fun announceDistance(meters: Double, running: Boolean) {
+        if (!running || !voiceEnabled || voiceCoach == null) return
+
+        val milestone = (meters / 500.0).toInt()
+        val previous = prefs.getInt("last_coach_milestone", 0)
+
+        if (milestone < previous) {
+            prefs.edit().putInt("last_coach_milestone", 0).apply()
+            return
+        }
+
+        if (milestone <= previous || milestone == 0) return
+
+        prefs.edit().putInt("last_coach_milestone", milestone).apply()
+
+        val km = milestone / 2.0
+        val elapsed = prefs.getLong(RunTrackingService.KEY_TIME, 0L)
+        val seconds = elapsed / 1000
+        val time = String.format(
+            Locale.US, "%d minutes %d seconds",
+            seconds / 60, seconds % 60
+        )
+        val speed = prefs.getFloat("speed", 0f)
+
+        val message = if (coachLanguage == "sw") {
+            "Hongera! Umefika kilomita ${String.format("%.1f", km)}. " +
+            "Muda wako ni $time. Kasi yako ni " +
+            "${String.format("%.1f", speed)} kilomita kwa saa. Endelea!"
+        } else {
+            "Well done! You have reached ${String.format("%.1f", km)} kilometers. " +
+            "Your time is $time. Your speed is " +
+            "${String.format("%.1f", speed)} kilometers per hour. Keep going!"
+        }
+
+        voiceCoach?.speak(
+            message,
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            "goreha_coach"
+        )
+    }
+
+    private fun addCoachAndMusic(root: LinearLayout) {
+        root.addView(space(24))
+        root.addView(label("VOICE RUNNING COACH", 20f, gold, true))
+
+        val voiceSwitch = Switch(this).apply {
+            text = "Enable Voice Coach"
+            setTextColor(white)
+            isChecked = voiceEnabled
+            setOnCheckedChangeListener { _, checked ->
+                voiceEnabled = checked
+                if (!checked) voiceCoach?.stop()
+            }
+        }
+        root.addView(voiceSwitch)
+
+        val languages = LinearLayout(this).apply {
+            gravity = Gravity.CENTER
+        }
+
+        languages.addView(actionButton("KISWAHILI", cyan).apply {
+            setOnClickListener {
+                coachLanguage = "sw"
+                setCoachLanguage()
+                voiceCoach?.speak(
+                    "Kocha wa GOREHA yuko tayari.",
+                    TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "coach_test"
+                )
+            }
+        })
+
+        languages.addView(actionButton("ENGLISH", gold).apply {
+            setOnClickListener {
+                coachLanguage = "en"
+                setCoachLanguage()
+                voiceCoach?.speak(
+                    "GOREHA running coach is ready.",
+                    TextToSpeech.QUEUE_FLUSH,
+                    null,
+                    "coach_test"
+                )
+            }
+        })
+
+        root.addView(languages)
+
+        root.addView(space(20))
+        root.addView(label("RUNNING MUSIC", 20f, gold, true))
+
+        musicStatus = label(selectedSong, 13f, cyan, false)
+        root.addView(musicStatus)
+
+        root.addView(actionButton("CHOOSE MUSIC", cyan).apply {
+            setOnClickListener { chooseMusic() }
+        })
+
+        root.addView(actionButton("PLAY / PAUSE", gold).apply {
+            setOnClickListener { toggleMusic() }
+        })
+
+        root.addView(actionButton("NEXT SONG", cyan).apply {
+            setOnClickListener { chooseMusic() }
+        })
+    }
+
+    private fun chooseMusic() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/*"
+        }
+        startActivityForResult(intent, 201)
+    }
+
+    override fun onActivityResult(
+        requestCode: Int,
+        resultCode: Int,
+        data: Intent?
+    ) {
+        super.onActivityResult(requestCode, resultCode, data)
+
+        if (requestCode == 201 && resultCode == RESULT_OK) {
+            val uri: Uri = data?.data ?: return
+
+            try {
+                contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {}
+
+            try {
+                mediaPlayer?.release()
+                mediaPlayer = MediaPlayer()
+
+                mediaPlayer?.setDataSource(this, uri)
+                mediaPlayer?.setOnPreparedListener { player ->
+                    player.start()
+                    musicStatus.text = "PLAYING: $selectedSong"
+                }
+                mediaPlayer?.setOnCompletionListener {
+                    musicStatus.text = "SONG FINISHED"
+                }
+                mediaPlayer?.prepareAsync()
+
+                selectedSong = uri.lastPathSegment ?: "Selected music"
+                musicStatus.text = "LOADING: $selectedSong"
+            } catch (e: Exception) {
+                musicStatus.text = "CANNOT PLAY THIS FILE"
+            }
+        }
+    }
+
+    private fun toggleMusic() {
+        val player = mediaPlayer
+
+        if (player == null) {
+            musicStatus.text = "CHOOSE A SONG FIRST"
+            return
+        }
+
+        if (player.isPlaying) {
+            player.pause()
+            musicStatus.text = "PAUSED: $selectedSong"
+        } else {
+            player.start()
+            musicStatus.text = "PLAYING: $selectedSong"
+        }
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(refreshTask)
+        voiceCoach?.stop()
+        voiceCoach?.shutdown()
+        mediaPlayer?.release()
+        mediaPlayer = null
+        super.onDestroy()
     }
 
     private fun label(
