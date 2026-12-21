@@ -157,8 +157,8 @@ class RunTrackingService : Service(), LocationListener {
             .putFloat(
                 "pace",
                 if (currentSpeed > 0) {
-                    60.0 / currentSpeed
-                } else 0.0
+                      (60.0 / currentSpeed).toFloat()
+                  } else 0f
             )
             .apply()
 
